@@ -1,0 +1,152 @@
+# .github/workflows/cicd.yml
+
+name: Enterprise Build CI (Dockur)
+
+on:
+  push:
+    branches: [cicd-enterprise]
+  pull_request:
+    branches: [cicd-enterprise]
+
+env:
+  # Must match student_name in terraform.tfvars
+  TF_VAR_student_name: "carter"
+
+jobs:
+  check:
+    # GitHub-hosted runner: Docker is available, /dev/kvm is not, so only the
+    # plan and policy stages run here. This is where the CI state is recorded
+    # on GitHub.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.17.0"
+          terraform_wrapper: false
+
+      - name: Check formatting
+        run: terraform fmt -check -recursive
+
+      - name: Initialize
+        run: terraform init -input=false
+
+      - name: Validate configuration
+        run: terraform validate -no-color
+
+      - name: Plan
+        # The saved plan is a record of what this commit proposes, not an input
+        # to the deploy job. The deploy job plans again on its own machine
+        # against its own state.
+        run: |
+          terraform plan -no-color -input=false -out=tfplan
+          terraform show -json tfplan > plan.json
+
+      - name: Upload plan artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: plan
+          path: plan.json
+
+      - name: Policy tests
+        run: bash policies/check.sh plan.json service-images.yaml
+
+
+  deploy:
+    needs: [check, services-test]
+    # Pull requests check only: only a push reaches the lab host
+    if: github.event_name == 'push'
+    runs-on: [self-hosted, local]
+    # No reviewers: required reviewers need Enterprise on private repos (HTTP 422)
+    environment: enterprise-build
+    steps:
+      - name: Check out repository
+        # git clean -ffdx would delete terraform.tfstate from the runner workspace
+        uses: actions/checkout@v7
+        with:
+          clean: false
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.17.0"
+          terraform_wrapper: false
+
+      - name: Initialize
+        run: terraform init -input=false
+
+      - name: Plan
+        run: terraform plan -no-color -input=false -out=tfplan
+
+      - name: Apply
+        run: terraform apply -input=false -auto-approve tfplan
+
+      - name: Smoke tests
+        run: bash tests/smoke.sh "$TF_VAR_student_name"
+
+      - name: Collect boot evidence
+        if: failure()
+        run: |
+          mkdir -p boot-evidence
+          for c in "$TF_VAR_student_name-win11" "$TF_VAR_student_name-win2025" "$TF_VAR_student_name-gitea" "$TF_VAR_student_name-apache"; do
+            docker inspect "$c" > "boot-evidence/$c.inspect" 2>&1 || true
+            docker logs --tail 200 "$c" > "boot-evidence/$c.log" 2>&1 || true
+          done
+
+      - name: Upload boot evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: boot-evidence
+          path: boot-evidence
+
+  services-test:
+    # The gitea + apache lane: these images run fine on GitHub runners, which
+    # is why the lab tests them here.
+    runs-on: ubuntu-latest
+    env:
+      # Must match student_name in ci/github-services.tfvars
+      TF_VAR_student_name: "ci"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.17.0"
+          terraform_wrapper: false
+
+      - name: Initialize
+        run: terraform init -input=false
+
+      - name: Apply test services
+        # vms = {} in that file keeps the dockur containers out of this lane
+        run: terraform apply -input=false -auto-approve -var-file=ci/github-services.tfvars
+
+      - name: Service smoke tests
+        run: bash tests/smoke.sh "$TF_VAR_student_name" services
+
+      - name: Cleanup
+        # Throwaway lane: if destroy fails the runner VM is discarded anyway
+        if: always()
+        run: terraform destroy -input=false -auto-approve -var-file=ci/github-services.tfvars
+
+      - name: Collect service evidence
+        if: failure()
+        run: |
+          mkdir -p svc-evidence
+          for c in ci-gitea ci-apache; do
+            docker inspect "$c" > "svc-evidence/$c.inspect" 2>&1 || true
+            docker logs --tail 200 "$c" > "svc-evidence/$c.log" 2>&1 || true
+          done
+
+      - name: Upload service evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: service-evidence
+          path: svc-evidence

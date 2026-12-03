@@ -1,0 +1,9 @@
+---
+# group_vars/all.yml: lab-wide values.
+#
+# Throwaway credentials: the lab domains live on student-prefixed docker
+# networks and exist only for the duration of the course. Real deployments
+# keep secrets in ansible-vault:
+#   ansible-vault encrypt_string 'Real-Password' --name domain_admin_password
+domain_admin_password: "ChamplainWaze!"
+safe_mode_password: "Lab-SafeMode-2026"

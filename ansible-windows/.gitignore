@@ -1,0 +1,6 @@
+ansible/inventory.ini
+.terraform/
+*.tfstate
+*.tfstate.*
+*.log
+main.tf.bak
