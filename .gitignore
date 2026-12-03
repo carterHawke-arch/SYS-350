@@ -9,3 +9,11 @@ override.tf
 override.tf.json
 *_override.tf
 *_override.tf.json
+
+# Ansible + Terraform (ansible-windows lab)
+**/ansible/inventory.ini
+**/.terraform/
+**/*.tfstate
+**/*.tfstate.*
+**/*.log
+**/main.tf.bak
